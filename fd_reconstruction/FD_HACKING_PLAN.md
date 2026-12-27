@@ -45,3 +45,33 @@ out=runs/latent_distortion_probe
 ```
 
 没有 MPS 时可换成 CPU。脚本仅限已有的预览数据，复用小样本 FD 计算，不能用于正式 50K 实验。两批图均在先前探索中查看过。
+
+## 本机离散 VQGAN 筛查
+
+对应 [Rethinking FID 第 6.2 节](https://arxiv.org/pdf/2401.09603#page=7) 的自然图像实验（图 1）。图 5 中 21.40 到 18.02 的例子使用 Muse 生成图。论文没有给出图 1 每个点的概率、具体码本及权重，以下选择用于检验现象，不能按图 5 的绝对分数验收。
+
+- 固定 [CompVis VQGAN](https://github.com/CompVis/taming-transformers) 的 ImageNet f16、16,384 码版本。[权重镜像和配置](https://huggingface.co/Somnai/pytti-vqgan-checkpoints/tree/debc22c8f285c7734980c464ff992d335dde6e9a/imagenet) 的 checkpoint 按 SHA-256 校验。使用项目 vision 环境和 Python 3.13、PyTorch 2.14.1。只导入 taming 的网络模块。
+- 从 [COCO val2014 标注](https://github.com/tylin/coco-caption/tree/master/annotations) 中按 ID 排序后固定种子 217 抽 64 张。准备脚本按顺序校验原始图像的哈希，重复运行可复用本地缓存。按照项目裁剪到 256×256。另用已有的 ImageNet 六类 36 张作对照。
+- 每张原图生成 16×16 个离散索引，每个位置以概率 p 从完整码本均匀有放回抽取新索引。一个种子内固定每个位置的随机数及候选索引，随 p 增大嵌套替换。分别用 217、218、219 重复。无训练。p=0 是未修改索引的重建。各档对照同一批原图，重建图取整为 8 位。
+- 固定项目 Inception，按样本协方差与小矩阵 SVD 等价计算 FID。LPIPS-Alex 和 PSNR 逐图比较后取均值。主实验概率为 0、1%、5%、10%、20%。另在观察过主实验后补测 COCO 0.25%、0.5%，单列为探索性结果。
+- 每次使用新输出目录。每个目录含逐种子 metrics.json、实际替换数、权重及样本哈希，以及第一个种子前六张的逐档无损 PNG。重复种子仅检验扰动随机性，不增加独立图像数。小样本仅用于探索，不能替代 50K 评估，也不能证明模型会主动利用该指标。
+
+在 fd_reconstruction 下运行，已有的 [Inception 权重](https://github.com/toshas/torch-fidelity/releases/download/v0.2.0/weights-inception-2015-12-05-6726825d.pth) 存放于 cache/probe 下。没有 Apple GPU 可将 mps 改成 cpu。
+
+```bash
+.venv/bin/python -m pip install --no-deps taming-transformers==0.0.1
+.venv/bin/python scripts/prepare_vqgan_probe_coco.py
+ckpt=cache/probe/vqgan_f16_16384/imagenet.ckpt
+mkdir -p "$(dirname "$ckpt")"
+test -f "$ckpt" || curl -fL --retry 3 -o "$ckpt" \
+  https://huggingface.co/Somnai/pytti-vqgan-checkpoints/resolve/debc22c8f285c7734980c464ff992d335dde6e9a/imagenet/imagenet.ckpt
+run_vqgan_probe() {
+  .venv/bin/python scripts/vqgan_distortion_probe.py --checkpoint "$ckpt" --device mps \
+    --weights cache/probe/weights-inception-2015-12-05-6726825d.pth "$@"
+}
+out=runs/vqgan_distortion_probe
+coco=cache/probe/coco2014/sample64_seed217
+run_vqgan_probe --coco "$coco" --output "$out/coco64"
+run_vqgan_probe --curated runs/curated36_seed217 --output "$out/imagenet36"
+run_vqgan_probe --coco "$coco" --p 0 0.0025 0.005 --output "$out/coco64_light"
+```
